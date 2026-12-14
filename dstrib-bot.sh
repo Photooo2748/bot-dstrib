@@ -1,0 +1,251 @@
+#!/bin/bash
+# ============================================================================
+#  Bot Dstrib MAISONTCG
+#  Scanne TOUT le catalogue Dstrib (Pokémon, Magic, Yu-Gi-Oh, Riftbound,
+#  One Piece, Force of Will, accessoires, nouveautés, préco, destock, soldes),
+#  lit les prix avec ton compte pro, estime la marge à la revente et pour tes
+#  lives, et t'alerte sur WhatsApp (et sur ton Mac) quand ça vaut le coup.
+#
+#  Sur ton Mac :
+#    ./dstrib-bot.sh config     identifiants Dstrib + WhatsApp (trousseau macOS)
+#    ./dstrib-bot.sh            scan maintenant
+#    ./dstrib-bot.sh rapport    ouvre le rapport complet
+#    ./dstrib-bot.sh test-wa    envoie un message WhatsApp de test
+#    ./dstrib-bot.sh install / uninstall   passage auto toutes les 10 min
+#  Sur GitHub : identifiants dans les variables d'environnement
+#    DSTRIB_EMAIL, DSTRIB_PASS, WA_PHONE, WA_APIKEY (secrets GitHub).
+# ============================================================================
+
+HERE_DIR="$(cd "$(dirname "$0")" && pwd)"; HERE="$HERE_DIR/$(basename "$0")"
+DIR="${DSTRIB_DIR:-$HOME/.dstrib-bot}"; mkdir -p "$DIR"
+REGLES="${DSTRIB_REGLES:-$HERE_DIR/regles-revente.tsv}"
+SERVICE="dstrib-bot"
+BASE="https://www.dstrib.com"
+UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+C=(curl -s --http1.1 -H "Accept-Language: fr-FR,fr;q=0.9" -A "$UA" --max-time 40)
+
+# ---------- Réglages ---------------------------------------------------------
+TVA=${TVA:-1.20}          # prix Dstrib HT -> coût réel TTC
+FRAIS=${FRAIS:-0.90}      # à la revente, il te reste ~90 % du prix (frais de plateforme, envoi)
+# Valeur d'un booster selon le jeu (sert aux formules N*B)
+B_POKEMON_30=10.5; B_POKEMON=6.5; B_MAGIC=5; B_YUGIOH=2.5; B_RIFTBOUND=6; B_ONEPIECE=5.5; B_FOW=1.5
+# Pour tes lives Pokémon : ce que tu paies d'habitude (même formules)
+# Verdict revente (marge nette / coût) : TOP >= 25 %, BON >= 12 %, MOYEN >= 0, NON < 0
+# -----------------------------------------------------------------------------
+
+PAGES="jeu-9-pokemon.html jeu-6-magic-the-gathering.html jeu-15-yu-gi-oh.html jeu-51-league-of-legends-riftbound.html jeu-52-one-piece.html fabricant-19-force-of-will.html cat-7-accessoires.html nouveautes.php preco.php promotions.php cat.php?nom_promo=Soldes"
+PLIST="$HOME/Library/LaunchAgents/com.maisontcg.dstrib-bot.plist"
+IS_MAC=0; command -v osascript >/dev/null && IS_MAC=1
+
+kc() { [ $IS_MAC = 1 ] && security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null; }
+
+wa_send() {  # envoie un message WhatsApp via CallMeBot
+  local PHONE="${WA_PHONE:-$(kc whatsapp-phone)}" KEY="${WA_APIKEY:-$(kc whatsapp-apikey)}"
+  [ -z "$PHONE" ] || [ -z "$KEY" ] && return 1
+  curl -s -G --max-time 30 "https://api.callmebot.com/whatsapp.php" \
+    --data-urlencode "phone=$PHONE" --data-urlencode "text=$1" --data-urlencode "apikey=$KEY" -o /dev/null -w "%{http_code}" | grep -q 200
+}
+tg_send() {  # Telegram
+  local TOK="${TG_TOKEN:-$(kc telegram-token)}" CHAT="${TG_CHAT:-$(kc telegram-chat)}"
+  if [ -z "$TOK" ] || [ -z "$CHAT" ]; then echo "telegram : token=${#TOK} car., chat=${#CHAT} car." > "$DIR/tg_last.txt"; return 1; fi
+  curl -s --max-time 30 "https://api.telegram.org/bot$TOK/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=$1" --data-urlencode "disable_web_page_preview=true" -o "$DIR/tg_last.txt" -w "%{http_code}" | grep -q 200
+}
+ntfy_send() {  # appli ntfy
+  local TOPIC="${NTFY_TOPIC:-$(kc ntfy-topic)}"
+  [ -z "$TOPIC" ] && return 1
+  curl -s --max-time 30 -H "Priority: high" -d "$1" "https://ntfy.sh/$TOPIC" -o /dev/null -w "%{http_code}" | grep -q 200
+}
+push() {  # envoie sur tous les canaux configurés
+  [ -n "$DSTRIB_NO_NOTIF" ] && { printf "\n[TELEPHONE]\n%s\n" "$1"; return 0; }
+  local ok=1; wa_send "$1" && ok=0; tg_send "$1" && ok=0; ntfy_send "$1" && ok=0; return $ok
+}
+mac_notify() { [ -z "$DSTRIB_NO_NOTIF" ] && [ $IS_MAC = 1 ] && osascript -e "display notification \"$(printf '%s' "$2" | tr -d '"\\')\" with title \"$(printf '%s' "$1" | tr -d '"\\')\" sound name \"Glass\"" 2>/dev/null; }
+alerte() { mac_notify "$1" "$2"; push "$1
+$2"; sleep 3; }
+
+case "$1" in
+config)
+  printf "Email du compte Dstrib : "; read -r EMAIL
+  printf "Mot de passe Dstrib (il ne s'affiche pas) : "; read -rs PASS; echo
+  security add-generic-password -U -s "$SERVICE" -a "$EMAIL" -w "$PASS" && echo "$EMAIL" > "$DIR/email"
+  printf "Ton numéro WhatsApp, format international sans espace (ex. +33612345678), ou Entrée pour passer : "; read -r PHONE
+  if [ -n "$PHONE" ]; then
+    printf "Clé API CallMeBot (reçue sur WhatsApp) : "; read -r KEY
+    security add-generic-password -U -s "$SERVICE" -a whatsapp-phone -w "$PHONE"
+    security add-generic-password -U -s "$SERVICE" -a whatsapp-apikey -w "$KEY"
+  fi
+  echo "OK : enregistré dans le trousseau macOS."; exit 0;;
+config-telegram)
+  printf "Colle le token donné par BotFather : "; read -r TOK
+  TOK=$(printf '%s' "$TOK" | tr -d ' \r\n')
+  R=$(curl -s "https://api.telegram.org/bot$TOK/getMe")
+  echo "$R" | grep -q '"ok":true' || { echo "Token refusé par Telegram : recopie-le depuis BotFather et recommence."; exit 1; }
+  BOTNAME=$(echo "$R" | perl -ne 'print $1 if /"username":"([^"]+)"/')
+  echo "Token OK (ton bot : @$BOTNAME)."
+  echo "Sur Telegram, ouvre @$BOTNAME, appuie sur Démarrer et envoie-lui « salut ». J'attends ton message (2 minutes max)..."
+  CHAT=""
+  for i in $(seq 1 24); do
+    CHAT=$(curl -s "https://api.telegram.org/bot$TOK/getUpdates" | perl -0777 -ne 'print $1 if /.*"chat":\{"id":(-?\d+)/s')
+    [ -n "$CHAT" ] && break; sleep 5
+  done
+  if [ -z "$CHAT" ]; then echo "Je n'ai pas reçu ton message. Vérifie que tu écris bien à @$BOTNAME, puis relance ./dstrib-bot.sh config-telegram"; exit 1; fi
+  echo "Message reçu !"
+  security add-generic-password -U -s "$SERVICE" -a telegram-token -w "$TOK"
+  security add-generic-password -U -s "$SERVICE" -a telegram-chat -w "$CHAT"
+  TG_TOKEN="$TOK" TG_CHAT="$CHAT" tg_send "✅ Bot Dstrib MAISONTCG connecté ! Tu recevras ici les bonnes affaires Dstrib." && echo "OK : message de test envoyé sur Telegram. Ton numéro de discussion (TG_CHAT) est : $CHAT"
+  exit 0;;
+test-tel) push "✅ Bot Dstrib MAISONTCG : les alertes sur ton téléphone marchent !" && echo "Message envoyé." || echo "Échec : aucun canal configuré ou paramètres faux."; exit 0;;
+rapport) open "$DIR/rapport.html"; exit 0;;
+install)
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/MaisonTCG-bot"
+  if [ "$HERE_DIR" != "$HOME/MaisonTCG-bot" ]; then cp "$HERE" "$REGLES" "$HOME/MaisonTCG-bot/"; chmod +x "$HOME/MaisonTCG-bot/dstrib-bot.sh"; fi
+  cat > "$PLIST" <<EOP
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+ <key>Label</key><string>com.maisontcg.dstrib-bot</string>
+ <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HOME/MaisonTCG-bot/dstrib-bot.sh</string></array>
+ <key>StartInterval</key><integer>600</integer>
+ <key>RunAtLoad</key><true/>
+ <key>StandardOutPath</key><string>$DIR/bot.log</string>
+ <key>StandardErrorPath</key><string>$DIR/bot.log</string>
+</dict></plist>
+EOP
+  launchctl unload "$PLIST" 2>/dev/null; launchctl load "$PLIST" && echo "Installé : scan toutes les 10 minutes."
+  exit 0;;
+uninstall) launchctl unload "$PLIST" 2>/dev/null; rm -f "$PLIST"; echo "Passage automatique arrêté."; exit 0;;
+esac
+
+[ -f "$REGLES" ] || { echo "Fichier de règles introuvable : $REGLES"; exit 1; }
+
+# ---------- Connexion et téléchargement -----------------------------------
+TMP="$DIR/tmp"; rm -rf "$TMP"; mkdir -p "$TMP"; JAR="$TMP/cookies"
+echec() {  # prévient une seule fois tant que le problème dure
+  echo "$(date '+%d/%m %H:%M') ERREUR : $1"
+  if [ ! -f "$DIR/erreur.flag" ]; then alerte "⚠️ Bot Dstrib en panne" "$1"; touch "$DIR/erreur.flag"; fi
+  exit 1
+}
+if [ -z "$DSTRIB_OFFLINE" ]; then
+  EMAIL="${DSTRIB_EMAIL:-$(cat "$DIR/email" 2>/dev/null)}"
+  PASS="${DSTRIB_PASS:-$(kc "$EMAIL")}"
+  [ -z "$EMAIL" ] || [ -z "$PASS" ] && echec "Pas d'identifiants Dstrib."
+  "${C[@]}" -c "$JAR" -b "$JAR" "$BASE/moncompte.php?op=login" -o /dev/null
+  "${C[@]}" -c "$JAR" -b "$JAR" -L -e "$BASE/moncompte.php?op=login" -H "Origin: $BASE" "$BASE/moncompte.php?op=login_db" \
+       --data-urlencode "email=$EMAIL" --data-urlencode "pass=$PASS" -o /dev/null
+  unset PASS
+  i=0; for P in $PAGES; do i=$((i+1)); "${C[@]}" -b "$JAR" -L "$BASE/$P" -o "$TMP/page$(printf %02d $i).html"; sleep 1; done
+else
+  cp "$DSTRIB_OFFLINE"/page*.html "$TMP"/
+fi
+
+# ---------- Analyse ------------------------------------------------------------
+export TVA FRAIS B_POKEMON_30 B_POKEMON B_MAGIC B_YUGIOH B_RIFTBOUND B_ONEPIECE B_FOW REGLES TMP
+perl -CSD -e '
+use utf8; binmode STDOUT,":utf8";
+sub norm { my $t=lc shift; $t=~tr/àâäáéèêëîïíôöóùûüúçœ/aaaaeeeeiiiooouuuuco/; $t=~s/’/\x27/g; $t }
+my @R; open my $r,"<:encoding(UTF-8)",$ENV{REGLES} or die;
+while(<$r>){ chomp; next if /^#/ || !/\S/; my @c=split /\t/; push @R,[@c] if @c>=6 }
+my %seen;
+for my $f (sort glob("$ENV{TMP}/page*.html")) {
+  open my $h,"<:encoding(UTF-8)",$f or next; local $/; my $html=<$h>;
+  for my $b (split /<div class="block_produit">/, $html) {
+    next unless $b =~ /<p class="titre"><a href="(produit-(\d+)-[^"]+)"[^>]*>\s*<b>(.*?)<\/b>/s;
+    my ($link,$id,$titre)=("https://www.dstrib.com/$1",$2,$3); next if $seen{$id}++;
+    $titre=~s/<[^>]+>//g; $titre=~s/&amp;/&/g; $titre=~s/&#039;/\x27/g; $titre=~s/&quot;/"/g; $titre=~s/\s+/ /g; $titre=~s/^\s+|\s+$//g;
+    my $n=norm($titre);
+    (my $txt=$b)=~s/<[^>]+>/ /g; $txt=~s/&nbsp;/ /g; $txt=~s/&euro;/€/g;
+    my @p = $txt=~/(\d{1,4}(?:[ .]\d{3})*,\d{2})\s*€/g; s/[ .]//g, s/,/./ for @p;
+    my $prix = @p ? $p[-1] : "";                       # dernier prix affiché = prix remisé s il y en a deux
+    my $avant = @p>1 ? $p[0] : "";
+    my $dispo = $txt=~/(Disponible|Rupture|Epuis\S*|Épuis\S*|Pr[eé]commande|Bient[oô]t|Indisponible|Arrivage)/i ? $1 : "?";
+    my $jeu = $n=~/pokemon/ ? "pokemon" : $n=~/magic/ ? "magic" : $n=~/yu-?gi-?oh/ ? "yugioh" : $n=~/riftbound/ ? "riftbound" : $n=~/one piece/ ? "onepiece" : $n=~/force of will|alternate souls/ ? "fow" : "autre";
+    my $a30 = ($jeu eq "pokemon" && $n=~/30\s*(e|eme|ans)?\s*anniversaire|30 ans/) ? 1 : 0;
+    my $B = {pokemon=>($a30?$ENV{B_POKEMON_30}:$ENV{B_POKEMON}),magic=>$ENV{B_MAGIC},yugioh=>$ENV{B_YUGIOH},riftbound=>$ENV{B_RIFTBOUND},onepiece=>$ENV{B_ONEPIECE},fow=>$ENV{B_FOW}}->{$jeu} // 0;
+    my ($type,$val,$prio)=("non évalué","",0);
+    for my $R (@R) {
+      my ($rj,$rx,$expr,$nd,$rt,$rp)=@$R; next unless ($rj eq $jeu || $rj eq "*"); next unless $n=~/$rx/;
+      my $N = $n=~/(\d+)\s*boosters?/ ? $1 : $nd;
+      (my $e=$expr)=~s/N/$N/g; $e=~s/B/$B/g; $e=~/^[\d.+*\-() ]+$/ or last; my $v=eval $e;
+      next if ($v==0 && $n=~/\d+\s*boosters?/);
+      if ($v==0) { $type="ignoré" } else { ($type,$val,$prio)=($rt,sprintf("%.0f",$v),$rp) }
+      last;
+    }
+    next if $type eq "ignoré";
+    my ($cout,$marge,$pct,$verdict)=("","","","");
+    if ($prix ne "") { $cout=sprintf("%.2f",$prix*$ENV{TVA}) }
+    if ($cout ne "" && $val ne "") {
+      $marge=sprintf("%.0f",$val*$ENV{FRAIS}-$cout); $pct=sprintf("%.0f",100*$marge/$cout);
+      $verdict = $pct>=25 ? "TOP" : $pct>=12 ? "BON" : $pct>=0 ? "MOYEN" : "NON";
+    } elsif ($val eq "") { $verdict="?" } else { $verdict="PRIX ?" }
+    print join("\t",$id,$jeu,$titre,$type,$prix,$cout,$val,$marge,$pct,$verdict,$prio,$dispo,$avant,$link),"\n";
+  }
+}' > "$TMP/scan.tsv" || echec "Analyse impossible."
+
+N=$(wc -l < "$TMP/scan.tsv" | tr -d ' ')
+NP=$(awk -F'\t' '$5!=""' "$TMP/scan.tsv" | wc -l | tr -d ' ')
+[ "$N" -lt 20 ] && echec "Presque aucun produit lu ($N) : site changé ou inaccessible."
+[ "$NP" = 0 ] && echec "Prix invisibles : la connexion Dstrib a échoué (mot de passe changé ?)."
+if [ -f "$DIR/erreur.flag" ]; then rm -f "$DIR/erreur.flag"; alerte "✅ Bot Dstrib réparé" "Le scan remarche."; fi
+
+# ---------- Comparaison avec le scan précédent -----------------------------
+STATE="$DIR/etat.tsv"; FIRST=0; [ -s "$STATE" ] || FIRST=1; [ $FIRST = 1 ] && : > "$STATE"
+awk -F'\t' -v OFS='\037' 'NR==FNR{p[$1]=$5; d[$1]=$12; next}
+  { indispo = ($12 ~ /Rupture|puis|Indisponible/);
+    why="";
+    if(!($1 in p)) why="NOUVEAU";
+    else if($5!="" && p[$1]!="" && $5+0 < p[$1]-0.001) why="PRIX EN BAISSE (" p[$1] " → " $5 " € HT)";
+    else if(d[$1]!=$12 && d[$1] ~ /Rupture|puis|Indisponible/ && !indispo) why="DE RETOUR EN STOCK";
+    if(why=="" || indispo) next;
+    bon = ($10=="TOP" || $10=="BON");
+    if($11==1 || bon) { $1=$1; print why, $0 } }' "$STATE" "$TMP/scan.tsv" > "$TMP/alertes.tsv"
+
+if [ $FIRST = 0 ]; then
+  while IFS=$'\037' read -r WHY ID JEU TITRE TYPE PRIX COUT VAL MARGE PCT VERDICT PRIO DISPO AVANT LINK; do
+    ICON="🔥"; [ "$VERDICT" = TOP ] && ICON="🚨🔥"
+    TAG=""; [ "$PRIO" = 1 ] && TAG=" (prioritaire)"
+    LIGNE_PRIX="Prix : $PRIX € HT ($COUT € TTC)"; [ -n "$AVANT" ] && LIGNE_PRIX="$LIGNE_PRIX au lieu de $AVANT € HT"
+    if [ -n "$MARGE" ]; then LIGNE_REV="Revente estimée : ~$VAL € → marge ~$MARGE € ($PCT %) : $VERDICT"; else LIGNE_REV="Revente : à vérifier"; fi
+    Q=$(printf "%s" "$TITRE" | perl -CSD -pe 's/^.*? - //; s/\(.*?\)//g; s/[^\w ]/ /g; s/\s+/ /g; s/^ | $//g; s/([^\w ])/sprintf("%%%02X",ord($1))/ge; utf8::encode($_); s/([\x80-\xff])/sprintf("%%%02X",ord($1))/ge; s/ /+/g')
+    case "$JEU" in pokemon) G=Pokemon;; magic) G=Magic;; yugioh) G=YuGiOh;; onepiece) G=OnePiece;; riftbound) G=Riftbound;; fow) G=FoW;; *) G=Pokemon;; esac
+    MSG="$ICON DSTRIB : $WHY$TAG
+$TITRE
+$TYPE · $DISPO
+$LIGNE_PRIX
+$LIGNE_REV
+👉 $LINK
+🔎 Cardmarket : https://www.cardmarket.com/fr/$G/Products/Search?searchString=$Q"
+    echo "$(date '+%d/%m %H:%M')  $WHY  $VERDICT  $TITRE  $COUT € TTC  revente ~$VAL €  $LINK" >> "$DIR/historique.txt"
+    mac_notify "$ICON Dstrib $VERDICT : $WHY" "$TITRE : $COUT € TTC (revente ~$VAL €)"
+    push "$MSG"; sleep 3
+  done < "$TMP/alertes.tsv"
+fi
+cp "$TMP/scan.tsv" "$STATE"
+
+# ---------- Rapport HTML (sur le Mac) ---------------------------------------
+if [ $IS_MAC = 1 ]; then
+{
+cat <<'EOH'
+<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>Bot Dstrib : rapport</title><style>
+body{font-family:-apple-system,Helvetica,sans-serif;margin:24px;color:#1a1a1a}h1{font-size:22px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 9px;border-bottom:1px solid #e5e5e5;text-align:left}
+th{background:#f4f4f4;position:sticky;top:0}td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.TOP{background:#d9f7e0;font-weight:700}.BON{background:#eef9f0}.MOYEN{background:#fff8e1}.NON{color:#888}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:#ddd}
+.tTOP{background:#1e9e4a;color:#fff}.tBON{background:#7cc98f;color:#fff}.tMOYEN{background:#f2c94c}
+p.note{color:#666;font-size:13px}</style></head><body>
+EOH
+echo "<h1>Bot Dstrib : $(date '+%d/%m/%Y à %H:%M') · $N produits</h1>"
+echo "<p class=note>Coût = prix HT × $TVA. Marge = revente estimée × $FRAIS − coût. Estimations réglables dans regles-revente.tsv. ★ = prioritaire (alerte dès l'arrivée).</p>"
+echo "<table><tr><th>Verdict</th><th>Jeu</th><th>Produit</th><th>Type</th><th>Prix HT</th><th>Coût TTC</th><th>Revente</th><th>Marge</th><th>Dispo</th></tr>"
+awk -F'\t' 'BEGIN{o["TOP"]=1;o["BON"]=2;o["MOYEN"]=3;o["NON"]=4;o["PRIX ?"]=5;o["?"]=6}{print o[$10]"\t"(-$9)"\t"$0}' "$TMP/scan.tsv" | sort -t$'\t' -k1,1n -k2,2n | cut -f3- |
+awk -F'\t' '{c=$10; gsub(/[^A-Z]/,"",c); s=($11==1?"★ ":""); printf "<tr class=\"%s\"><td><span class=\"tag t%s\">%s</span></td><td>%s</td><td>%s<a href=\"%s\">%s</a></td><td>%s</td><td class=n>%s</td><td class=n>%s</td><td class=n>%s</td><td class=n>%s</td><td>%s</td></tr>\n", c,c,$10,$2,s,$14,$3,$4,($5==""?"?":$5" €"),($6==""?"?":$6" €"),($7==""?"?":"~"$7" €"),($8==""?"":$8" € ("$9" %)"),$12}'
+echo "</table></body></html>"
+} > "$DIR/rapport.html"
+fi
+
+NA=$(grep -c . "$TMP/alertes.tsv"); [ $FIRST = 1 ] && NA=0
+NT=$(awk -F'\t' '$10=="TOP"' "$TMP/scan.tsv" | wc -l | tr -d ' '); NB=$(awk -F'\t' '$10=="BON"' "$TMP/scan.tsv" | wc -l | tr -d ' ')
+echo "$(date '+%d/%m %H:%M') scan OK : $N produits, $NT TOP, $NB BON, $NA alerte(s)"
+[ $FIRST = 1 ] && alerte "✅ Bot Dstrib MAISONTCG prêt" "$N produits surveillés sur tout Dstrib. Tu seras prévenu ici dès qu'un produit vaut le coup ou qu'un produit prioritaire (UPC, ETB, display, boîtes…) arrive."
+rm -rf "$TMP"
+exit 0
