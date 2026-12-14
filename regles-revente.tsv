@@ -1,13 +1,14 @@
 # Règles d'estimation : prix de revente habituel d'un produit (en € TTC, marché FR : Cardmarket / Vinted / eBay).
 # Le bot prend la PREMIÈRE ligne qui correspond (jeu + titre). Titres comparés en minuscules sans accents.
 # valeur : nombre, ou formule avec N = nombre de boosters lu dans le titre (sinon N_defaut), B = valeur d'un booster du jeu.
-#          0 = produit ignoré (accessoire, deck…)
+#          A = accessoire : suivi et alerte seulement en cas de grosse promo (pas d'estimation)
+#          0 = produit ignoré
 # prio   : 1 = PRIORITAIRE : alerte dès qu'il arrive, revient en stock ou baisse, même si la marge n'est pas sûre (produits qui partent vite).
 # Ajuste les valeurs quand le marché bouge : c'est ce qui rend le bot précis.
 #
 # jeu	titre (regex)	valeur	N_defaut	type	prio
-*	boite de rangement|protection|phoenix shield|rangement|\bsac\b|tote bag|portefeuille|gants|ravensburger|xoomy|classeur|pochette|casquette|t-shirt|sweat|bonnet|vaisselle|\bverre\b|lampe|poster|sleeves?|toploader|deck box|portfolio|playmat|tapis|funko|figurine|peluche|mug\b|puzzle	0	0	ignoré	0
-pokemon	sleeve|deck box|portfolio|tapis|mug|peluche|funko|\bpop\b|coussin|bento|puzzle|jeu de societe|cahier|figurine|feuilles|\bdeck\b|coffret de combat|academie de combat	0	0	ignoré	0
+*	boite de rangement|protection|phoenix shield|rangement|\bsac\b|tote bag|portefeuille|gants|ravensburger|xoomy|classeur|pochette|casquette|t-shirt|sweat|bonnet|vaisselle|\bverre\b|lampe|poster|sleeves?|toploader|deck box|portfolio|playmat|tapis|funko|figurine|peluche|mug\b|puzzle	A	0	Accessoire	0
+pokemon	sleeve|deck box|portfolio|tapis|mug|peluche|funko|\bpop\b|coussin|bento|puzzle|jeu de societe|cahier|figurine|feuilles|\bdeck\b|coffret de combat|academie de combat	A	0	Goodies / deck	0
 pokemon	(ultra premium|\bupc\b).*30|30.*(ultra premium|\bupc\b)	400	0	UPC 30 ans	1
 pokemon	ultra premium|\bupc\b	160	0	Ultra Premium (UPC)	1
 pokemon	(dresseur d.?elite|\betb\b).*30|30.*(dresseur d.?elite|\betb\b)	135	0	ETB 30 ans	1

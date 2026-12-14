@@ -164,6 +164,7 @@ for my $f (sort glob("$ENV{TMP}/page*.html")) {
     my ($type,$val,$prio)=("non évalué","",0);
     for my $R (@R) {
       my ($rj,$rx,$expr,$nd,$rt,$rp)=@$R; next unless ($rj eq $jeu || $rj eq "*"); next unless $n=~/$rx/;
+      if ($expr eq "A") { next if $n=~/\d+\s*boosters?/; ($type,$val,$prio)=($rt,"",0); last }   # accessoire : suivi, pas estimé
       my $N = $n=~/(\d+)\s*boosters?/ ? $1 : $nd;
       (my $e=$expr)=~s/N/$N/g; $e=~s/B/$B/g; $e=~/^[\d.+*\-() ]+$/ or last; my $v=eval $e;
       next if ($v==0 && $n=~/\d+\s*boosters?/);
@@ -197,14 +198,19 @@ awk -F'\t' -v OFS='\037' 'NR==FNR{p[$1]=$5; d[$1]=$12; next}
     else if(d[$1]!=$12 && d[$1] ~ /Rupture|puis|Indisponible/ && !indispo) why="DE RETOUR EN STOCK";
     if(why=="" || indispo) next;
     bon = ($10=="TOP" || $10=="BON");
-    if($11==1 || bon) { $1=$1; print why, $0 } }' "$STATE" "$TMP/scan.tsv" > "$TMP/alertes.tsv"
+    baisse = (why ~ /BAISSE/ && p[$1]+0>0) ? 100*(p[$1]-$5)/p[$1] : 0;          # baisse de prix en %
+    remise = ($13!="" && $13+0>0 && $5!="") ? 100*($13-$5)/$13 : 0;              # promo affichée par Dstrib en %
+    grosse_affaire = (baisse>=20 || remise>=30);                                 # vaut pour TOUS les produits, accessoires compris
+    if($11==1 || bon || grosse_affaire) { $1=$1; print why, $0 } }' "$STATE" "$TMP/scan.tsv" > "$TMP/alertes.tsv"
 
 if [ $FIRST = 0 ]; then
   while IFS=$'\037' read -r WHY ID JEU TITRE TYPE PRIX COUT VAL MARGE PCT VERDICT PRIO DISPO AVANT LINK; do
     ICON="🔥"; [ "$VERDICT" = TOP ] && ICON="🚨🔥"
     TAG=""; [ "$PRIO" = 1 ] && TAG=" (prioritaire)"
-    LIGNE_PRIX="Prix : $PRIX € HT ($COUT € TTC)"; [ -n "$AVANT" ] && LIGNE_PRIX="$LIGNE_PRIX au lieu de $AVANT € HT"
-    if [ -n "$MARGE" ]; then LIGNE_REV="Revente estimée : ~$VAL € → marge ~$MARGE € ($PCT %) : $VERDICT"; else LIGNE_REV="Revente : à vérifier"; fi
+    LIGNE_PRIX="Prix : $PRIX € HT ($COUT € TTC)"
+    [ -n "$AVANT" ] && LIGNE_PRIX="$LIGNE_PRIX au lieu de $AVANT € HT (-$(awk -v a="$AVANT" -v p="$PRIX" 'BEGIN{printf "%.0f", 100*(a-p)/a}') %)"
+    if [ -n "$MARGE" ]; then LIGNE_REV="Revente estimée : ~$VAL € → marge ~$MARGE € ($PCT %) : $VERDICT"
+    else LIGNE_REV="Revente : pas d'estimation pour ce type de produit, vérifie sur Cardmarket / Vinted"; ICON="🏷️"; fi
     Q=$(printf "%s" "$TITRE" | perl -CSD -pe 's/^.*? - //; s/\(.*?\)//g; s/[^\w ]/ /g; s/\s+/ /g; s/^ | $//g; s/([^\w ])/sprintf("%%%02X",ord($1))/ge; utf8::encode($_); s/([\x80-\xff])/sprintf("%%%02X",ord($1))/ge; s/ /+/g')
     case "$JEU" in pokemon) G=Pokemon;; magic) G=Magic;; yugioh) G=YuGiOh;; onepiece) G=OnePiece;; riftbound) G=Riftbound;; fow) G=FoW;; *) G=Pokemon;; esac
     MSG="$ICON DSTRIB : $WHY$TAG
