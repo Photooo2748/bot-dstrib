@@ -1,0 +1,38 @@
+# Règles d'estimation : prix de revente habituel d'un produit (en € TTC, marché FR : Cardmarket / Vinted / eBay).
+# Le bot prend la PREMIÈRE ligne qui correspond (jeu + titre). Titres comparés en minuscules sans accents.
+# valeur : nombre, ou formule avec N = nombre de boosters lu dans le titre (sinon N_defaut), B = valeur d'un booster du jeu.
+#          0 = produit ignoré (accessoire, deck…)
+# prio   : 1 = PRIORITAIRE : alerte dès qu'il arrive, revient en stock ou baisse, même si la marge n'est pas sûre (produits qui partent vite).
+# Ajuste les valeurs quand le marché bouge : c'est ce qui rend le bot précis.
+#
+# jeu	titre (regex)	valeur	N_defaut	type	prio
+*	boite de rangement|protection|phoenix shield|rangement|\bsac\b|tote bag|portefeuille|gants|ravensburger|xoomy|classeur|pochette|casquette|t-shirt|sweat|bonnet|vaisselle|\bverre\b|lampe|poster|sleeves?|toploader|deck box|portfolio|playmat|tapis|funko|figurine|peluche|mug\b|puzzle	0	0	ignoré	0
+pokemon	sleeve|deck box|portfolio|tapis|mug|peluche|funko|\bpop\b|coussin|bento|puzzle|jeu de societe|cahier|figurine|feuilles|\bdeck\b|coffret de combat|academie de combat	0	0	ignoré	0
+pokemon	(ultra premium|\bupc\b).*30|30.*(ultra premium|\bupc\b)	400	0	UPC 30 ans	1
+pokemon	ultra premium|\bupc\b	160	0	Ultra Premium (UPC)	1
+pokemon	(dresseur d.?elite|\betb\b).*30|30.*(dresseur d.?elite|\betb\b)	135	0	ETB 30 ans	1
+pokemon	dresseur d.?elite|\betb\b	75	0	ETB	1
+pokemon	display|boite de \d+ booster	N*B	36	Display	1
+pokemon	bundle	N*B	6	Bundle	0
+pokemon	(coffret|collection|pokebox|\btin\b).*30|30.*(coffret|collection|pokebox|\btin\b)	N*B+10	3	Coffret 30 ans	1
+pokemon	coffret|collection|pokebox|\btin\b|calendrier	N*B+10	3	Coffret	0
+pokemon	tripack|tri-pack	N*B+2	3	Tripack	0
+pokemon	blister	N*B+1	1	Blister	0
+pokemon	\bbooster\b	N*B	1	Booster	0
+magic	commander.*collector	340	0	Decks Commander Collector x4	0
+magic	collector	N*22	12	Boîte Collector	1
+magic	jumpstart	N*4	24	Boîte Jumpstart	0
+magic	boite de \d+ booster|boosters de jeu	N*B	30	Boîte de boosters	1
+magic	avant.premiere	28	0	Pack d'avant-première	0
+magic	gift bundle|bundle gift|bundle teleportation	75	0	Gift Bundle	0
+magic	bundle	50	0	Bundle	0
+magic	soiree de draft|draft night	90	0	Soirée de draft	0
+magic	commander.*(lot de 4|4 decks)|(lot de 4|4 decks).*commander	180	0	Decks Commander x4	0
+yugioh	boite de \d+ booster	60	24	Boîte 24 boosters	0
+yugioh	\btin	22	0	Tin Méga-Pack	0
+yugioh	blister de 3	9	0	Blister 3 boosters	0
+yugioh	blister de 1	3.5	0	Blister 1 booster	0
+riftbound	boite de \d+ booster|24 boosters	150	24	Boîte 24 boosters	1
+onepiece	boite de \d+ booster|booster box|24 boosters	120	24	Booster box	1
+onepiece	double pack	14	0	Double pack	0
+fow	boite de \d+ booster	55	36	Boîte de boosters	0
