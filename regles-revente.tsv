@@ -33,7 +33,7 @@ yugioh	boite de \d+ booster	60	24	Boîte 24 boosters	0
 yugioh	\btin	22	0	Tin Méga-Pack	0
 yugioh	blister de 3	9	0	Blister 3 boosters	0
 yugioh	blister de 1	3.5	0	Blister 1 booster	0
-riftbound	boite de \d+ booster|24 boosters	150	24	Boîte 24 boosters	1
+riftbound	boite de \d+ booster|24 boosters	130	24	Boîte 24 boosters	1
 onepiece	boite de \d+ booster|booster box|24 boosters	120	24	Booster box	1
 onepiece	double pack	14	0	Double pack	0
-fow	boite de \d+ booster	55	36	Boîte de boosters	0
+fow	boite de \d+ booster	40	36	Boîte de boosters	0
