@@ -9,8 +9,8 @@
 # jeu	titre (regex)	valeur	N_defaut	type	prio
 *	boite de rangement|protection|phoenix shield|rangement|\bsac\b|tote bag|portefeuille|gants|ravensburger|xoomy|classeur|pochette|casquette|t-shirt|sweat|bonnet|vaisselle|\bverre\b|lampe|poster|sleeves?|toploader|deck box|portfolio|playmat|tapis|funko|figurine|peluche|mug\b|puzzle	A	0	Accessoire	0
 pokemon	sleeve|deck box|portfolio|tapis|mug|peluche|funko|\bpop\b|coussin|bento|puzzle|jeu de societe|cahier|figurine|feuilles|\bdeck\b|coffret de combat|academie de combat	A	0	Goodies / deck	0
-pokemon	(ultra premium|\bupc\b).*30|30.*(ultra premium|\bupc\b)	400	0	UPC 30 ans	1
-pokemon	ultra premium|\bupc\b	160	0	Ultra Premium (UPC)	1
+pokemon	(ultra.?premium|\bupc\b).*30|30.*(ultra.?premium|\bupc\b)	400	0	UPC 30 ans	1
+pokemon	ultra.?premium|\bupc\b	160	0	Ultra Premium (UPC)	1
 pokemon	(dresseur d.?elite|\betb\b).*30|30.*(dresseur d.?elite|\betb\b)	135	0	ETB 30 ans	1
 pokemon	dresseur d.?elite|\betb\b	75	0	ETB	1
 pokemon	display|boite de \d+ booster	N*B	36	Display	1

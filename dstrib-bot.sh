@@ -135,7 +135,27 @@ if [ -z "$DSTRIB_OFFLINE" ]; then
   unset PASS
   i=0; for P in $PAGES; do i=$((i+1)); "${C[@]}" -b "$JAR" -L "$BASE/$P" -o "$TMP/page$(printf %02d $i).html"; sleep 1; done
 else
-  cp "$DSTRIB_OFFLINE"/page*.html "$TMP"/
+  cp "$DSTRIB_OFFLINE"/page*.html "$TMP"/; cp "$DSTRIB_OFFLINE"/woo_*.json "$TMP"/ 2>/dev/null
+fi
+
+# ---------- Autres grossistes : catalogue public via l'accès officiel WooCommerce ----------
+# (autorisé par leur robots.txt ; 1 requête par page de 100 produits, avec une pause)
+WOO_ECHEC=""
+woo() {   # woo <code> <site>
+  local p=1 n
+  while [ $p -le 10 ]; do
+    curl -s -A "$UA" --max-time 40 "https://$2/wp-json/wc/store/v1/products?per_page=100&page=$p" -o "$TMP/woo_$1_$p.json"
+    if ! head -c 1 "$TMP/woo_$1_$p.json" 2>/dev/null | grep -q '\['; then
+      rm -f "$TMP/woo_$1_$p.json"; [ $p = 1 ] && WOO_ECHEC="$WOO_ECHEC $1"; break
+    fi
+    n=$(grep -o '"permalink"' "$TMP/woo_$1_$p.json" | wc -l | tr -d ' ')
+    [ "$n" -lt 100 ] && break
+    p=$((p+1)); sleep 2
+  done
+}
+if [ -z "$DSTRIB_OFFLINE" ]; then
+  woo mania maniatcg.com
+  woo dtcg www.distritcg.fr
 fi
 
 # ---------- Analyse ------------------------------------------------------------
@@ -145,6 +165,39 @@ use utf8; binmode STDOUT,":utf8";
 sub norm { my $t=lc shift; $t=~tr/àâäáéèêëîïíôöóùûüúçœ/aaaaeeeeiiiooouuuuco/; $t=~s/’/\x27/g; $t }
 my @R; open my $r,"<:encoding(UTF-8)",$ENV{REGLES} or die;
 while(<$r>){ chomp; next if /^#/ || !/\S/; my @c=split /\t/; push @R,[@c] if @c>=6 }
+use JSON::PP;
+sub ent { my $t=shift//""; $t=~s/&#(\d+);/chr($1)/ge; $t=~s/&#x([0-9a-f]+);/chr(hex $1)/gei;
+  my %e=(amp=>"&",quot=>"\"",rsquo=>"\x27",lsquo=>"\x27",laquo=>"«",raquo=>"»",nbsp=>" ",hellip=>"…",ndash=>"–",mdash=>"—",eacute=>"é",egrave=>"è",ecirc=>"ê",agrave=>"à",acirc=>"â",ccedil=>"ç",ocirc=>"ô",ucirc=>"û",icirc=>"î",euro=>"€");
+  $t=~s/&([a-z]+);/exists $e{$1}?$e{$1}:"&$1;"/ge; $t=~s/<[^>]+>//g; $t=~s/\s+/ /g; $t=~s/^\s+|\s+$//g; $t }
+# Évalue un produit et écrit sa ligne. $n = titre normalisé (pour les règles), $nj = titre + catégorie (pour deviner le jeu).
+# $force = type imposé (import, carte à l unité) : pas d estimation, et prio 1 pour le scellé import.
+sub sortie {
+  my ($id,$titre,$n,$nj,$prix,$avant,$dispo,$link,$force)=@_;
+  my $jeu = $nj=~/pokemon/ ? "pokemon" : $nj=~/magic/ ? "magic" : $nj=~/yu-?gi-?oh/ ? "yugioh" : $nj=~/riftbound/ ? "riftbound" : $nj=~/one piece/ ? "onepiece" : $nj=~/force of will|alternate souls/ ? "fow" : $nj=~/dragon ball/ ? "dragonball" : "autre";
+  my $a30 = ($jeu eq "pokemon" && $n=~/30\s*(e|eme|ans|th)?\s*(anniversaire|anniversary|celebration)|30 ans/) ? 1 : 0;
+  my $B = {pokemon=>($a30?$ENV{B_POKEMON_30}:$ENV{B_POKEMON}),magic=>$ENV{B_MAGIC},yugioh=>$ENV{B_YUGIOH},riftbound=>$ENV{B_RIFTBOUND},onepiece=>$ENV{B_ONEPIECE},fow=>$ENV{B_FOW}}->{$jeu} // 0;
+  my ($type,$val,$prio)=("non évalué","",0);
+  if ($force ne "") { ($type,$val,$prio)=($force,"",($force=~/^Import/ && $n!~/peluche|figure|blind box|sleeve|toploader|classeur/)?1:0) }
+  else {
+    for my $R (@R) {
+      my ($rj,$rx,$expr,$nd,$rt,$rp)=@$R; next unless ($rj eq $jeu || $rj eq "*"); next unless $n=~/$rx/;
+      if ($expr eq "A") { next if $n=~/\d+\s*boosters?/; ($type,$val,$prio)=($rt,"",0); last }   # accessoire : suivi, pas estimé
+      my $N = $n=~/(\d+)\s*boosters?/ ? $1 : $nd;
+      (my $e=$expr)=~s/N/$N/g; $e=~s/B/$B/g; $e=~/^[\d.+*\-() ]+$/ or last; my $v=eval $e;
+      next if ($v==0 && $n=~/\d+\s*boosters?/);
+      if ($v==0) { $type="ignoré" } else { ($type,$val,$prio)=($rt,sprintf("%.0f",$v),$rp) }
+      last;
+    }
+  }
+  return if $type eq "ignoré";
+  my ($cout,$marge,$pct,$verdict)=("","","","");
+  if ($prix ne "") { $cout=sprintf("%.2f",$prix*$ENV{TVA}) }
+  if ($cout ne "" && $val ne "") {
+    $marge=sprintf("%.0f",$val*$ENV{FRAIS}-$cout); $pct=sprintf("%.0f",100*$marge/$cout);
+    $verdict = $pct>=25 ? "TOP" : $pct>=12 ? "BON" : $pct>=0 ? "MOYEN" : "NON";
+  } elsif ($val eq "") { $verdict="?" } else { $verdict="PRIX ?" }
+  print join("\t",$id,$jeu,$titre,$type,$prix,$cout,$val,$marge,$pct,$verdict,$prio,$dispo,$avant,$link),"\n";
+}
 my %seen;
 for my $f (sort glob("$ENV{TMP}/page*.html")) {
   open my $h,"<:encoding(UTF-8)",$f or next; local $/; my $html=<$h>;
@@ -158,62 +211,74 @@ for my $f (sort glob("$ENV{TMP}/page*.html")) {
     my $prix = @p ? $p[-1] : "";                       # dernier prix affiché = prix remisé s il y en a deux
     my $avant = @p>1 ? $p[0] : "";
     my $dispo = $txt=~/(Disponible|Rupture|Epuis\S*|Épuis\S*|Pr[eé]commande|Bient[oô]t|Indisponible|Arrivage)/i ? $1 : "?";
-    my $jeu = $n=~/pokemon/ ? "pokemon" : $n=~/magic/ ? "magic" : $n=~/yu-?gi-?oh/ ? "yugioh" : $n=~/riftbound/ ? "riftbound" : $n=~/one piece/ ? "onepiece" : $n=~/force of will|alternate souls/ ? "fow" : "autre";
-    my $a30 = ($jeu eq "pokemon" && $n=~/30\s*(e|eme|ans)?\s*anniversaire|30 ans/) ? 1 : 0;
-    my $B = {pokemon=>($a30?$ENV{B_POKEMON_30}:$ENV{B_POKEMON}),magic=>$ENV{B_MAGIC},yugioh=>$ENV{B_YUGIOH},riftbound=>$ENV{B_RIFTBOUND},onepiece=>$ENV{B_ONEPIECE},fow=>$ENV{B_FOW}}->{$jeu} // 0;
-    my ($type,$val,$prio)=("non évalué","",0);
-    for my $R (@R) {
-      my ($rj,$rx,$expr,$nd,$rt,$rp)=@$R; next unless ($rj eq $jeu || $rj eq "*"); next unless $n=~/$rx/;
-      if ($expr eq "A") { next if $n=~/\d+\s*boosters?/; ($type,$val,$prio)=($rt,"",0); last }   # accessoire : suivi, pas estimé
-      my $N = $n=~/(\d+)\s*boosters?/ ? $1 : $nd;
-      (my $e=$expr)=~s/N/$N/g; $e=~s/B/$B/g; $e=~/^[\d.+*\-() ]+$/ or last; my $v=eval $e;
-      next if ($v==0 && $n=~/\d+\s*boosters?/);
-      if ($v==0) { $type="ignoré" } else { ($type,$val,$prio)=($rt,sprintf("%.0f",$v),$rp) }
-      last;
-    }
-    next if $type eq "ignoré";
-    my ($cout,$marge,$pct,$verdict)=("","","","");
-    if ($prix ne "") { $cout=sprintf("%.2f",$prix*$ENV{TVA}) }
-    if ($cout ne "" && $val ne "") {
-      $marge=sprintf("%.0f",$val*$ENV{FRAIS}-$cout); $pct=sprintf("%.0f",100*$marge/$cout);
-      $verdict = $pct>=25 ? "TOP" : $pct>=12 ? "BON" : $pct>=0 ? "MOYEN" : "NON";
-    } elsif ($val eq "") { $verdict="?" } else { $verdict="PRIX ?" }
-    print join("\t",$id,$jeu,$titre,$type,$prix,$cout,$val,$marge,$pct,$verdict,$prio,$dispo,$avant,$link),"\n";
+    sortie($id,$titre,$n,$n,$prix,$avant,$dispo,$link,"");
+  }
+}
+
+# ----- ManiaTCG et DistriTCG (accès officiel WooCommerce, prix affichés TTC) -----
+for my $f (sort glob("$ENV{TMP}/woo_*.json")) {
+  my ($src)= $f=~/woo_([a-z]+)_\d+\.json$/ or next;
+  open my $h,"<:raw",$f or next; local $/; my $j=eval{ JSON::PP::decode_json(<$h>) }; next unless ref $j eq "ARRAY";
+  for my $p (@$j) {
+    my $id="$src-$p->{id}"; next if $seen{$id}++;
+    my $titre=ent($p->{name}); my $cat=ent(join(" / ", map { $_->{name} } @{$p->{categories}||[]}));
+    my $n=norm($titre); my $nc=norm("$titre $cat");
+    my $pr=$p->{prices}||{}; my $d=10**($pr->{currency_minor_unit}//2);
+    my $ttc = ($pr->{price}//"") =~ /^\d+$/ && $pr->{price}>0 ? $pr->{price}/$d : "";
+    my $reg = ($pr->{regular_price}//"") =~ /^\d+$/ ? $pr->{regular_price}/$d : 0;
+    my $prix  = $ttc ne "" ? sprintf("%.2f",$ttc/$ENV{TVA}) : "";                 # ramené en HT pour garder les mêmes calculs
+    my $avant = ($ttc ne "" && $reg>$ttc+0.001) ? sprintf("%.2f",$reg/$ENV{TVA}) : "";
+    my $dispo = $p->{is_in_stock} ? "Disponible" : "Rupture";
+    my $import = ($src eq "dtcg" || $nc!~/fran[c]ais/) ? 1 : 0;              # DistriTCG = tout en import ; ManiaTCG = import sauf si "Français"
+    my $carte  = $nc=~/a l.unite|looses|gradee|cartes 30 ans|\bpsa\b|carte promo/ ? 1 : 0;
+    my $force  = $carte ? "Carte à l\x27unité" : $import ? "Import JP/CN/KR (scellé)" : "";
+    sortie($id,$titre,$n,$nc,$prix,$avant,$dispo,$p->{permalink},$force);
   }
 }' > "$TMP/scan.tsv" || echec "Analyse impossible."
 
-N=$(wc -l < "$TMP/scan.tsv" | tr -d ' ')
-NP=$(awk -F'\t' '$5!=""' "$TMP/scan.tsv" | wc -l | tr -d ' ')
+N=$(awk -F"\t" "\$1 ~ /^[0-9]+$/" "$TMP/scan.tsv" | wc -l | tr -d " ")   # produits Dstrib seulement
+NP=$(awk -F"\t" "\$1 ~ /^[0-9]+$/ && \$5!=\"\"" "$TMP/scan.tsv" | wc -l | tr -d ' ')
 [ "$N" -lt 20 ] && echec "Presque aucun produit lu ($N) : site changé ou inaccessible."
 [ "$NP" = 0 ] && echec "Prix invisibles : la connexion Dstrib a échoué (mot de passe changé ?)."
 if [ -f "$DIR/erreur.flag" ]; then rm -f "$DIR/erreur.flag"; alerte "✅ Bot Dstrib réparé" "Le scan remarche."; fi
 
 # ---------- Comparaison avec le scan précédent -----------------------------
 STATE="$DIR/etat.tsv"; FIRST=0; [ -s "$STATE" ] || FIRST=1; [ $FIRST = 1 ] && : > "$STATE"
-awk -F'\t' -v OFS='\037' 'NR==FNR{p[$1]=$5; d[$1]=$12; next}
-  { indispo = ($12 ~ /Rupture|puis|Indisponible/);
+# Un site qui n'a pas répondu : on garde ses produits de la fois d'avant (sinon, à son retour, tout passerait en « nouveau »)
+for S in $WOO_ECHEC; do grep "^$S-" "$STATE" >> "$TMP/scan.tsv"; done
+awk -F'\t' -v OFS='\037' 'function src(i){ return (i ~ /^[a-z]+-/) ? substr(i,1,index(i,"-")-1) : "dstrib" }
+  NR==FNR{p[$1]=$5; d[$1]=$12; vu[src($1)]=1; next}
+  { if(!(src($1) in vu)) next;      # site ajouté au bot : 1er passage en silence
+    indispo = ($12 ~ /Rupture|puis|Indisponible/);
     why="";
     if(!($1 in p)) why="NOUVEAU";
-    else if($5!="" && p[$1]!="" && $5+0 < p[$1]-0.001) why="PRIX EN BAISSE (" p[$1] " → " $5 " € HT)";
+    else if($5!="" && p[$1]!="" && $5+0 < p[$1]-0.001) { if(src($1)=="dstrib") why="PRIX EN BAISSE (" p[$1] " → " $5 " € HT)"; else why=sprintf("PRIX EN BAISSE (%.2f → %.2f € TTC)", p[$1]*1.2, $5*1.2) }
     else if(d[$1]!=$12 && d[$1] ~ /Rupture|puis|Indisponible/ && !indispo) why="DE RETOUR EN STOCK";
     if(why=="" || indispo) next;
     bon = ($10=="TOP" || $10=="BON");
+    s = src($1);
     baisse = (why ~ /BAISSE/ && p[$1]+0>0) ? 100*(p[$1]-$5)/p[$1] : 0;          # baisse de prix en %
     remise = ($13!="" && $13+0>0 && $5!="") ? 100*($13-$5)/$13 : 0;              # promo affichée par Dstrib en %
     grosse_affaire = (baisse>=20 || remise>=30);                                 # vaut pour TOUS les produits, accessoires compris
-    if($11==1 || bon || grosse_affaire) { $1=$1; print why, $0 } }' "$STATE" "$TMP/scan.tsv" > "$TMP/alertes.tsv"
+    # ManiaTCG = boutique (prix public) : prio seulement pour les nouveautés, sinon il faut une vraie affaire
+    prio = ($11==1 && (s!="mania" || why=="NOUVEAU"));
+    if(prio || bon || grosse_affaire) { $1=$1; print why, $0 } }' "$STATE" "$TMP/scan.tsv" > "$TMP/alertes.tsv"
 
 if [ $FIRST = 0 ]; then
   while IFS=$'\037' read -r WHY ID JEU TITRE TYPE PRIX COUT VAL MARGE PCT VERDICT PRIO DISPO AVANT LINK; do
     ICON="🔥"; [ "$VERDICT" = TOP ] && ICON="🚨🔥"
     TAG=""; [ "$PRIO" = 1 ] && TAG=" (prioritaire)"
-    LIGNE_PRIX="Prix : $PRIX € HT ($COUT € TTC)"
-    [ -n "$AVANT" ] && LIGNE_PRIX="$LIGNE_PRIX au lieu de $AVANT € HT (-$(awk -v a="$AVANT" -v p="$PRIX" 'BEGIN{printf "%.0f", 100*(a-p)/a}') %)"
+    case "$ID" in mania-*) SRC=MANIATCG;; dtcg-*) SRC=DISTRITCG;; *) SRC=DSTRIB;; esac
+    if [ -z "$PRIX" ]; then LIGNE_PRIX="Prix : réservé aux pros (compte $SRC nécessaire)"
+    elif [ $SRC = DSTRIB ]; then LIGNE_PRIX="Prix : $PRIX € HT ($COUT € TTC)"
+    else LIGNE_PRIX="Prix : $COUT € TTC"; fi
+    [ -n "$AVANT" ] && [ -n "$PRIX" ] && LIGNE_PRIX="$LIGNE_PRIX au lieu de $(awk -v a="$AVANT" -v t="$TVA" -v s=$SRC 'BEGIN{ if(s=="DSTRIB") printf "%s € HT", a; else printf "%.2f € TTC", a*t }') (-$(awk -v a="$AVANT" -v p="$PRIX" 'BEGIN{printf "%.0f", 100*(a-p)/a}') %)"
     if [ -n "$MARGE" ]; then LIGNE_REV="Revente estimée : ~$VAL € → marge ~$MARGE € ($PCT %) : $VERDICT"
+    elif [ "${TYPE#Import}" != "$TYPE" ]; then LIGNE_REV="Revente : import, le prix varie beaucoup selon l'extension : vérifie sur Cardmarket"; ICON="🇯🇵"
     else LIGNE_REV="Revente : pas d'estimation pour ce type de produit, vérifie sur Cardmarket / Vinted"; ICON="🏷️"; fi
     Q=$(printf "%s" "$TITRE" | perl -CSD -pe 's/^.*? - //; s/\(.*?\)//g; s/[^\w ]/ /g; s/\s+/ /g; s/^ | $//g; s/([^\w ])/sprintf("%%%02X",ord($1))/ge; utf8::encode($_); s/([\x80-\xff])/sprintf("%%%02X",ord($1))/ge; s/ /+/g')
-    case "$JEU" in pokemon) G=Pokemon;; magic) G=Magic;; yugioh) G=YuGiOh;; onepiece) G=OnePiece;; riftbound) G=Riftbound;; fow) G=FoW;; *) G=Pokemon;; esac
-    MSG="$ICON DSTRIB : $WHY$TAG
+    case "$JEU" in pokemon) G=Pokemon;; magic) G=Magic;; yugioh) G=YuGiOh;; onepiece) G=OnePiece;; riftbound) G=Riftbound;; fow) G=FoW;; dragonball) G=DragonBallSuper;; *) G=Pokemon;; esac
+    MSG="$ICON $SRC : $WHY$TAG
 $TITRE
 $TYPE · $DISPO
 $LIGNE_PRIX
@@ -221,7 +286,7 @@ $LIGNE_REV
 👉 $LINK
 🔎 Cardmarket : https://www.cardmarket.com/fr/$G/Products/Search?searchString=$Q"
     echo "$(date '+%d/%m %H:%M')  $WHY  $VERDICT  $TITRE  $COUT € TTC  revente ~$VAL €  $LINK" >> "$DIR/historique.txt"
-    mac_notify "$ICON Dstrib $VERDICT : $WHY" "$TITRE : $COUT € TTC (revente ~$VAL €)"
+    mac_notify "$ICON $SRC $VERDICT : $WHY" "$TITRE : $COUT € TTC (revente ~$VAL €)"
     push "$MSG"; sleep 3
   done < "$TMP/alertes.tsv"
 fi
@@ -251,7 +316,7 @@ fi
 
 NA=$(grep -c . "$TMP/alertes.tsv"); [ $FIRST = 1 ] && NA=0
 NT=$(awk -F'\t' '$10=="TOP"' "$TMP/scan.tsv" | wc -l | tr -d ' '); NB=$(awk -F'\t' '$10=="BON"' "$TMP/scan.tsv" | wc -l | tr -d ' ')
-echo "$(date '+%d/%m %H:%M') scan OK : $N produits, $NT TOP, $NB BON, $NA alerte(s)"
+echo "$(date '+%d/%m %H:%M') scan OK : $N produits Dstrib + $(grep -c "^mania-" "$TMP/scan.tsv") ManiaTCG + $(grep -c "^dtcg-" "$TMP/scan.tsv") DistriTCG${WOO_ECHEC:+ (sans réponse :$WOO_ECHEC)}, $NT TOP, $NB BON, $NA alerte(s)"
 [ $FIRST = 1 ] && alerte "✅ Bot Dstrib MAISONTCG prêt" "$N produits surveillés sur tout Dstrib. Tu seras prévenu ici dès qu'un produit vaut le coup ou qu'un produit prioritaire (UPC, ETB, display, boîtes…) arrive."
 rm -rf "$TMP"
 exit 0
