@@ -11,7 +11,7 @@
 #    ./dstrib-bot.sh            scan maintenant
 #    ./dstrib-bot.sh rapport    ouvre le rapport complet
 #    ./dstrib-bot.sh test-wa    envoie un message WhatsApp de test
-#    ./dstrib-bot.sh restocks   alertes Pokémon 30 ans seulement
+#    ./dstrib-bot.sh restocks   alertes Pokémon des boutiques seulement
 #    ./dstrib-bot.sh install / uninstall   passage auto toutes les 10 min
 #  Sur GitHub : identifiants dans les variables d'environnement
 #    DSTRIB_EMAIL, DSTRIB_PASS, WA_PHONE, WA_APIKEY (secrets GitHub).
@@ -64,7 +64,7 @@ mac_notify() { [ -z "$DSTRIB_NO_NOTIF" ] && [ $IS_MAC = 1 ] && osascript -e "dis
 alerte() { mac_notify "$1" "$2"; push "$1
 $2"; sleep 3; }
 
-# ---------- Alertes Pokémon 30 ans dans les boutiques françaises -----------
+# ---------- Alertes Pokémon (tout, en français) dans les boutiques françaises -----------
 # Source : flux RSS public de restock-collector.com (prévu pour être suivi). Une seule lecture par passage.
 # Une ligne = mot(s) à trouver <TAB> prix max TTC <TAB> nom affiché. La 1re ligne qui correspond gagne.
 FLUX_30ANS="${FLUX_30ANS:-https://restock-collector.com/feed/restocks/}"
@@ -79,13 +79,20 @@ metamorph	62	Premium Métamorph 30 ans (8 boosters)
 classeur	50	Classeur 30 ans (5 boosters)
 figurine	48	Coffret figurine 30 ans (5 boosters)
 nymphali|amphinobi	32	Coffret ex 30 ans (4 boosters)'
+# Tout le reste du Pokémon : alerte si le prix est au plus à X % de la cote ET laisse au moins Y € après frais Whatnot
+# Boutiques mal notées ou adresses douteuses : jamais d'alerte (séparer par | )
+BOUTIQUES_EXCLUES='voodoo ?child|yoka.{1,2} ?fusion'
+PCT_COTE=${PCT_COTE:-85}; GAIN_MINI=${GAIN_MINI:-5}
+cote_de() {   # cote_de <fiche> : affiche la cote Cardmarket relevée par le site (ex. 86.12), ou rien
+  curl -s -L --max-time 20 -A "bot-restock/1.0 (lecteur RSS)" "$1" | perl -0777 -ne 's{<(script|style).*?</\1>}{}gs; s{<[^>]+>}{ }g; s{&nbsp;|\xc2\xa0|\xe2\x80\xaf}{ }g; s{\s+}{ }g; if(m{Cote revente ?(\d[\d ]*,\d\d)}){ $c=$1; $c=~s{ }{}g; $c=~s{,}{.}; print $c }'
+}
 restocks() {
-  local F="$DIR/flux.xml" VUS="$DIR/restocks_vus.txt" PREMIER=0 NBR=0 ID PRIX MAX NOM BOUT AGE LIEN TITRE
+  local F="$DIR/flux.xml" VUS="$DIR/restocks_vus.txt" PREMIER=0 NBR=0 K ID PRIX MAX NOM BOUT AGE LIEN FICHE COTE CALC TITRE NOTE NL=0
   if [ -f "$FLUX_30ANS" ]; then cp "$FLUX_30ANS" "$F"
   else curl -s -L --max-time 30 -A "bot-restock/1.0 (lecteur RSS)" "$FLUX_30ANS" -o "$F"; fi
-  grep -q "<item>" "$F" 2>/dev/null || { echo "$(date '+%d/%m %H:%M') flux 30 ans sans réponse"; rm -f "$F"; return 0; }
+  grep -q "<item>" "$F" 2>/dev/null || { echo "$(date '+%d/%m %H:%M') flux Pokémon sans réponse"; rm -f "$F"; return 0; }
   [ -f "$VUS" ] || { PREMIER=1; : > "$VUS"; }
-  PRIX_MAX_30ANS="$PRIX_MAX_30ANS" VUS="$VUS" perl -CSD -MTime::Local -MEncode -0777 -ne '
+  PRIX_MAX_30ANS="$PRIX_MAX_30ANS" EXCLUES="$BOUTIQUES_EXCLUES" VUS="$VUS" perl -CSD -MTime::Local -MEncode -0777 -ne '
     use utf8; my %v; open my $h,"<",$ENV{VUS}; { local $/="\n"; while(my $x=<$h>){ chomp $x; $v{$x}=1 } }
     my @R=map{[split /\t/]} split /\n/, decode("UTF-8",$ENV{PRIX_MAX_30ANS});
     my %m=(Jan=>0,Feb=>1,Mar=>2,Apr=>3,May=>4,Jun=>5,Jul=>6,Aug=>7,Sep=>8,Oct=>9,Nov=>10,Dec=>11);
@@ -96,27 +103,39 @@ restocks() {
       my ($px)=$t=~/ à ([\d \x{a0}\x{202f}]+,\d\d) ?€/ or next; $px=~s/[^\d,]//g; $px=~s/,/./;
       my ($nom,$b)=$t=~/^[^:]*: (.*) chez (.*) à [\d]/ or next;
       my $n=lc $nom; $n=~tr/àâäéèêëîïôöùûüç/aaaeeeeiioouuuc/;
-      next unless $n=~/30 ?e? ?anniversaire|30 ans/; next if $n=~/anglais|japonais|chinois|coreen|\b(en|jp|cn|kr)\b/;
+      next unless $l=~m{/pokemon/}; next if $b=~/$ENV{EXCLUES}/i; next if $n=~/anglais|japonais|chinois|coreen|\b(en|jp|cn|kr)\b/;
       my ($age)=(99999); if($i=~/<pubDate>\w+, (\d+) (\w+) (\d+) (\d+):(\d+):(\d+)/){ $age=int((time-timegm($6,$5,$4,$1,$m{$2},$3))/60) }
-      next if $age>1440;
-      for my $r (@R){ next unless $n=~/$r->[0]/; my ($u)=$d=~/(https?:\/\/\S+)/; print join("\x1f","OK",$id,$px,$r->[1],$r->[2],$b,$age,$u||$l),"\n" if $px<=$r->[1]; last }
-    }' "$F" > "$DIR/flux.tsv" || echo "flux 30 ans : lecture impossible"
+      next if $age>360; my ($u)=$d=~/(https?:\/\/\S+)/; $u||=$l; my $ok=0;
+      if($n=~/30 ?e? ?anniversaire|30 ans/){ for my $r (@R){ next unless $n=~/$r->[0]/; if($px<=$r->[1]){ print join("\x1f","OK",$id,$px,$r->[1],$r->[2],$b,$age,$u,$l),"\n"; $ok=1 } last } }
+      print join("\x1f","VOIR",$id,$px,0,$nom,$b,$age,$u,$l),"\n" unless $ok;
+    }' "$F" > "$DIR/flux.tsv" || echo "flux Pokémon : lecture impossible"
   if [ $PREMIER = 0 ]; then
-    while IFS=$'\037' read -r K ID PRIX MAX NOM BOUT AGE LIEN; do
-      [ "$K" = OK ] || continue
+    while IFS=$'\037' read -r K ID PRIX MAX NOM BOUT AGE LIEN FICHE; do
+      [ "$K" = OK ] || [ "$K" = VOIR ] || continue
+      COTE=""; if [ $NL -lt 25 ]; then COTE=$(cote_de "$FICHE"); NL=$((NL+1)); sleep 1; fi
+      CALC=$(awk -v p="$PRIX" -v c="$COTE" -v m="$PCT_COTE" -v g="$GAIN_MINI" 'BEGIN{ if(c+0<=0){print "x 0 0"; exit} net=c*0.9244-0.32-p; pc=100*p/c; printf "%s %.0f %.0f", (pc<=m+0 && net>=g+0)?"oui":"non", net, 100-pc }')
+      set -- $CALC
+      [ "$K" = VOIR ] && [ "$1" != oui ] && continue
+      TITRE="🔥 POKÉMON : BONNE AFFAIRE"; [ "$3" -ge 25 ] && TITRE="🚨🔥 POKÉMON : TRÈS BONNE AFFAIRE"; [ "$K" = OK ] && TITRE="🚨 POKÉMON 30 ANS EN STOCK"
+      NOTE="Cote Cardmarket : inconnue"
+      if [ -n "$COTE" ]; then NOTE="Cote Cardmarket : $(printf '%s' "$COTE" | tr . ,) €"
+        if [ "$2" -gt 0 ]; then NOTE="$NOTE → ~$2 € de marge après frais, hors port"; else NOTE="$NOTE → pas de marge en revente scellée, intéressant surtout à ouvrir en live"; fi; fi
+      [ "$K" = OK ] && NOTE="$NOTE
+Ton prix max : $MAX €"
       [ "$AGE" -lt 60 ] && AGE="il y a $AGE min" || AGE="il y a $((AGE/60)) h"
-      push "🚨 POKÉMON 30 ANS EN STOCK
+      push "$TITRE
 $NOM
-$(printf '%s' "$PRIX" | tr . ,) € chez $BOUT (ton max : $MAX €)
+$(printf '%s' "$PRIX" | tr . ,) € chez $BOUT
+$NOTE
 Repéré $AGE
 👉 $LIEN
-Vérifie le vendeur, la langue (français) et les frais de port avant de payer."
-      echo "$(date '+%d/%m %H:%M')  30 ANS  $NOM  $PRIX €  $BOUT  $LIEN" >> "$DIR/historique.txt"; NBR=$((NBR+1)); sleep 1
+Vérifie avant de payer : vendeur, français, nombre de boosters, frais de port."
+      echo "$(date '+%d/%m %H:%M')  POKEMON  $NOM  $PRIX €  $BOUT  $LIEN" >> "$DIR/historique.txt"; NBR=$((NBR+1)); sleep 1
     done < "$DIR/flux.tsv"
   fi
   awk -F'\037' '$1=="VU"{print $2}' "$DIR/flux.tsv" >> "$VUS"; tail -n 1000 "$VUS" > "$VUS.n" && mv "$VUS.n" "$VUS"
-  [ $PREMIER = 1 ] && push "✅ Alertes Pokémon 30 ans activées : UPC, ETB, bundles et coffrets sous tes prix max."
-  rm -f "$F" "$DIR/flux.tsv"; echo "$(date '+%d/%m %H:%M') flux 30 ans OK : $NBR alerte(s)"
+  if [ ! -f "$DIR/pokemon_v2.flag" ]; then push "✅ Alertes élargies : tout le Pokémon français sous la cote, en plus du 30 ans."; touch "$DIR/pokemon_v2.flag"; fi
+  rm -f "$F" "$DIR/flux.tsv"; echo "$(date '+%d/%m %H:%M') flux Pokémon OK : $NL offre(s) comparée(s), $NBR alerte(s)"
 }
 
 case "$1" in
