@@ -68,7 +68,7 @@ $2"; sleep 3; }
 # Source : flux RSS public de restock-collector.com (prévu pour être suivi). Une seule lecture par passage.
 # Une ligne = mot(s) à trouver <TAB> prix max TTC <TAB> nom affiché. La 1re ligne qui correspond gagne.
 FLUX_30ANS="${FLUX_30ANS:-https://restock-collector.com/feed/restocks/}"
-PRIX_MAX_30ANS='ultra.?premium|\bupc\b	350	UPC 30 ans
+PRIX_MAX_30ANS='ultra.?premium|\bupc\b	425	UPC 30 ans
 dresseur d.elite|\betb\b	75	ETB 30 ans
 bundle|lot de 6 boosters	50	Bundle 30 ans (6 boosters)
 tripack|3 boosters	25	Tripack 30 ans (3 boosters)
