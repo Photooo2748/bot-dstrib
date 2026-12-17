@@ -11,6 +11,7 @@
 #    ./dstrib-bot.sh            scan maintenant
 #    ./dstrib-bot.sh rapport    ouvre le rapport complet
 #    ./dstrib-bot.sh test-wa    envoie un message WhatsApp de test
+#    ./dstrib-bot.sh restocks   alertes Pokémon 30 ans seulement
 #    ./dstrib-bot.sh install / uninstall   passage auto toutes les 10 min
 #  Sur GitHub : identifiants dans les variables d'environnement
 #    DSTRIB_EMAIL, DSTRIB_PASS, WA_PHONE, WA_APIKEY (secrets GitHub).
@@ -63,6 +64,61 @@ mac_notify() { [ -z "$DSTRIB_NO_NOTIF" ] && [ $IS_MAC = 1 ] && osascript -e "dis
 alerte() { mac_notify "$1" "$2"; push "$1
 $2"; sleep 3; }
 
+# ---------- Alertes Pokémon 30 ans dans les boutiques françaises -----------
+# Source : flux RSS public de restock-collector.com (prévu pour être suivi). Une seule lecture par passage.
+# Une ligne = mot(s) à trouver <TAB> prix max TTC <TAB> nom affiché. La 1re ligne qui correspond gagne.
+FLUX_30ANS="${FLUX_30ANS:-https://restock-collector.com/feed/restocks/}"
+PRIX_MAX_30ANS='ultra.?premium|\bupc\b	350	UPC 30 ans
+dresseur d.elite|\betb\b	75	ETB 30 ans
+bundle|lot de 6 boosters	50	Bundle 30 ans (6 boosters)
+tripack|3 boosters	25	Tripack 30 ans (3 boosters)
+duopack	16	Duopack 30 ans (2 boosters)
+mini.?tin	18	Mini tin 30 ans (2 boosters)
+pokebox	32	Pokébox 30 ans (4 boosters)
+metamorph	62	Premium Métamorph 30 ans (8 boosters)
+classeur	50	Classeur 30 ans (5 boosters)
+figurine	48	Coffret figurine 30 ans (5 boosters)
+nymphali|amphinobi	32	Coffret ex 30 ans (4 boosters)'
+restocks() {
+  local F="$DIR/flux.xml" VUS="$DIR/restocks_vus.txt" PREMIER=0 NBR=0 ID PRIX MAX NOM BOUT AGE LIEN TITRE
+  if [ -f "$FLUX_30ANS" ]; then cp "$FLUX_30ANS" "$F"
+  else curl -s -L --max-time 30 -A "bot-restock/1.0 (lecteur RSS)" "$FLUX_30ANS" -o "$F"; fi
+  grep -q "<item>" "$F" 2>/dev/null || { echo "$(date '+%d/%m %H:%M') flux 30 ans sans réponse"; rm -f "$F"; return 0; }
+  [ -f "$VUS" ] || { PREMIER=1; : > "$VUS"; }
+  PRIX_MAX_30ANS="$PRIX_MAX_30ANS" VUS="$VUS" perl -CSD -MTime::Local -MEncode -0777 -ne '
+    use utf8; my %v; open my $h,"<",$ENV{VUS}; { local $/="\n"; while(my $x=<$h>){ chomp $x; $v{$x}=1 } }
+    my @R=map{[split /\t/]} split /\n/, decode("UTF-8",$ENV{PRIX_MAX_30ANS});
+    my %m=(Jan=>0,Feb=>1,Mar=>2,Apr=>3,May=>4,Jun=>5,Jul=>6,Aug=>7,Sep=>8,Oct=>9,Nov=>10,Dec=>11);
+    sub c { my $t=shift//""; $t=~s/<!\[CDATA\[|\]\]>//g; $t=~s/&#0*39;|&#8217;|’/\x27/g; $t=~s/&#(\d+);/chr $1/ge; $t=~s/&amp;/&/g; $t=~s/&quot;/"/g; $t=~s/\s+/ /g; $t }
+    while(/<item>(.*?)<\/item>/gs){ my $i=$1;
+      my ($t)=$i=~/<title>(.*?)<\/title>/s; my ($id)=$i=~/<guid[^>]*>(.*?)<\/guid>/s; my ($d)=$i=~/<description>(.*?)<\/description>/s; my ($l)=$i=~/<link>(.*?)<\/link>/s;
+      $t=c($t); $d=c($d); next if !$id || $v{$id}; print "VU\x1f$id\n";
+      my ($px)=$t=~/ à ([\d \x{a0}\x{202f}]+,\d\d) ?€/ or next; $px=~s/[^\d,]//g; $px=~s/,/./;
+      my ($nom,$b)=$t=~/^[^:]*: (.*) chez (.*) à [\d]/ or next;
+      my $n=lc $nom; $n=~tr/àâäéèêëîïôöùûüç/aaaeeeeiioouuuc/;
+      next unless $n=~/30 ?e? ?anniversaire|30 ans/; next if $n=~/anglais|japonais|chinois|coreen|\b(en|jp|cn|kr)\b/;
+      my ($age)=(99999); if($i=~/<pubDate>\w+, (\d+) (\w+) (\d+) (\d+):(\d+):(\d+)/){ $age=int((time-timegm($6,$5,$4,$1,$m{$2},$3))/60) }
+      next if $age>1440;
+      for my $r (@R){ next unless $n=~/$r->[0]/; my ($u)=$d=~/(https?:\/\/\S+)/; print join("\x1f","OK",$id,$px,$r->[1],$r->[2],$b,$age,$u||$l),"\n" if $px<=$r->[1]; last }
+    }' "$F" > "$DIR/flux.tsv" || echo "flux 30 ans : lecture impossible"
+  if [ $PREMIER = 0 ]; then
+    while IFS=$'\037' read -r K ID PRIX MAX NOM BOUT AGE LIEN; do
+      [ "$K" = OK ] || continue
+      [ "$AGE" -lt 60 ] && AGE="il y a $AGE min" || AGE="il y a $((AGE/60)) h"
+      push "🚨 POKÉMON 30 ANS EN STOCK
+$NOM
+$(printf '%s' "$PRIX" | tr . ,) € chez $BOUT (ton max : $MAX €)
+Repéré $AGE
+👉 $LIEN
+Vérifie le vendeur, la langue (français) et les frais de port avant de payer."
+      echo "$(date '+%d/%m %H:%M')  30 ANS  $NOM  $PRIX €  $BOUT  $LIEN" >> "$DIR/historique.txt"; NBR=$((NBR+1)); sleep 1
+    done < "$DIR/flux.tsv"
+  fi
+  awk -F'\037' '$1=="VU"{print $2}' "$DIR/flux.tsv" >> "$VUS"; tail -n 1000 "$VUS" > "$VUS.n" && mv "$VUS.n" "$VUS"
+  [ $PREMIER = 1 ] && push "✅ Alertes Pokémon 30 ans activées : UPC, ETB, bundles et coffrets sous tes prix max."
+  rm -f "$F" "$DIR/flux.tsv"; echo "$(date '+%d/%m %H:%M') flux 30 ans OK : $NBR alerte(s)"
+}
+
 case "$1" in
 config)
   printf "Email du compte Dstrib : "; read -r EMAIL
@@ -96,6 +152,7 @@ config-telegram)
   exit 0;;
 test-tel) push "✅ Bot Dstrib MAISONTCG : les alertes sur ton téléphone marchent !" && echo "Message envoyé." || echo "Échec : aucun canal configuré ou paramètres faux."; exit 0;;
 rapport) open "$DIR/rapport.html"; exit 0;;
+restocks) restocks; exit 0;;
 install)
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/MaisonTCG-bot"
   if [ "$HERE_DIR" != "$HOME/MaisonTCG-bot" ]; then cp "$HERE" "$REGLES" "$HOME/MaisonTCG-bot/"; chmod +x "$HOME/MaisonTCG-bot/dstrib-bot.sh"; fi
@@ -117,6 +174,7 @@ uninstall) launchctl unload "$PLIST" 2>/dev/null; rm -f "$PLIST"; echo "Passage 
 esac
 
 [ -f "$REGLES" ] || { echo "Fichier de règles introuvable : $REGLES"; exit 1; }
+restocks   # avant Dstrib : marche même si Dstrib est en panne
 
 # ---------- Connexion et téléchargement -----------------------------------
 TMP="$DIR/tmp"; rm -rf "$TMP"; mkdir -p "$TMP"; JAR="$TMP/cookies"
